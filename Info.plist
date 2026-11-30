@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>SpaceKeeper</string>
+<key>CFBundleName</key><string>SpaceKeeper</string>
+<key>CFBundleIconFile</key><string>SpaceKeeper.icns</string>
+<key>CFBundleIdentifier</key><string>local.keepdesktop.SpaceKeeper</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>1.2</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
+<key>LSUIElement</key><true/>
+<key>NSAccessibilityUsageDescription</key><string>将已记录的窗口恢复到外接显示器对应的桌面，并通过调度中心补齐缺少的桌面。</string>
+</dict></plist>
