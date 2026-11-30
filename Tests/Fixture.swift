@@ -24,7 +24,9 @@ struct Fixture {
     @MainActor
     static func run() async throws {
         let engine = Engine()
-        let topology = try engine.topology()
+        let tokens = Screen.connected.filter(\.external).map(\.token)
+        guard tokens.count == 1 else { throw KeeperError("窗口测试需要一台外接屏") }
+        let topology = try engine.topology(expected: tokens)[0]
         guard topology.desks.count >= 2,
               let builtIn = NSScreen.screens.first(where: { screen in
                   guard let n = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
@@ -48,7 +50,7 @@ struct Fixture {
               }) else { throw KeeperError("无法确认临时窗口或目标桌面") }
         let key = WindowKey(id: id, pid: own.processIdentifier, bundle: bundle, launched: launch)
         let sample = Layout(version: 1, count: topology.desks.count, windows: [.init(key: key, slot: slot)])
-        let result = try await engine.restore(sample, on: topology.target.token)
+        let result = try await engine.restore(sample, on: tokens)
         guard result.placed == 1, result.failed == 0,
               try engine.system.membership(windowID: id) == [topology.desks[slot]] else {
             throw KeeperError("移动未通过回读：已归位 \(result.placed)，待重试 \(result.failed)，已关闭 \(result.gone)")
@@ -59,9 +61,9 @@ struct Fixture {
               topology.target.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) else {
             throw KeeperError("窗口归属已恢复，但窗口中心未落在外接屏上")
         }
-        let captured = try engine.capture(on: topology.target.token)
+        let captured = try engine.capture(on: tokens)
         guard captured.windows.contains(sample.windows[0]) else { throw KeeperError("后台桌面上的临时窗口未被记录") }
-        let again = try await engine.restore(sample, on: topology.target.token)
+        let again = try await engine.restore(sample, on: tokens)
         guard again.placed == 1 else { throw KeeperError("重复恢复失败") }
     }
 }

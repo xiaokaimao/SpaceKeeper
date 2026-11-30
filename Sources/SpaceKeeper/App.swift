@@ -12,7 +12,7 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
     private var item: NSStatusItem!
     private let menu = NSMenu()
     @Published private(set) var snapshot: Layout?
-    private var target: String?
+    private var targets: [String] = []
     @Published private var sleeping = false
     private var pending = true
     private var damaged = false
@@ -25,20 +25,44 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
     private var smaller: Layout?
     @Published private(set) var auto = UserDefaults.standard.object(forKey: "automatic") as? Bool ?? true
     @Published private(set) var externalNames: [String] = []
-    @Published private(set) var authorized = AXIsProcessTrusted()
+    @Published private(set) var authorized = false
+    @Published private(set) var permissionRequested = false
+    @Published private(set) var relaunching = false
+    @Published private(set) var permissionError: String?
     @Published private(set) var loginStatus = SMAppService.mainApp.status
-    var ready: Bool { target != nil && operation == nil && !sleeping && authorized }
+    var ready: Bool { !targets.isEmpty && operation == nil && !sleeping && authorized }
+    var canRestore: Bool { ready && hasLayoutForTargets }
+    private var hasLayoutForTargets: Bool { snapshot != nil && (targets.count == 1 || snapshot?.pair != nil) }
     var restoring: Bool { operation != nil }
 
-    func refreshPermissions() {
+    func refreshAccessibility() {
         let access = AXIsProcessTrusted()
+        guard authorized != access else { return }
+        authorized = access
+        permissionError = nil
+        if !access {
+            if operation != nil { pending = true }
+            invalidate()
+            status = "请授权辅助功能"
+            return
+        }
+        permissionRequested = false
+        if status == "请授权辅助功能" {
+            if pending { suspended = false }
+            displayChange()
+            if !targets.isEmpty { status = "正在检查显示器" }
+        }
+    }
+
+    func refreshPermissions() {
+        refreshAccessibility()
         let login = SMAppService.mainApp.status
-        if authorized != access { authorized = access }
         if loginStatus != login { loginStatus = login }
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        refreshPermissions()
         do { snapshot = try Layout.load() }
         catch { damaged = true; status = "无法读取已有记录，请手动记录以替换" }
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -71,7 +95,8 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
         displayChange()
         let event = NSAppleEventManager.shared().currentAppleEvent
         let loginLaunch = event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
-        if !loginLaunch && event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem)?.booleanValue != true { showMainWindow() }
+            || event?.paramDescriptor(forKeyword: keyAELaunchedAsLogInItem)?.booleanValue == true
+        if !authorized || !loginLaunch { showMainWindow() }
     }
 
     @objc func showMainWindow() {
@@ -148,27 +173,35 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
     @objc private func sleepNow() {
         sleeping = true
         invalidate()
-        target = nil
+        targets = []
         pending = true
     }
 
     @objc private func wakeNow() { sleeping = false; displayChange() }
 
     @objc private func displayChange() {
-        let external = Screen.connected.filter(\.external)
+        // First pairing follows the physical arrangement. Subsequent connections follow
+        // the persisted UUID order, even if macOS enumerates B before A.
+        let external = Screen.connected.filter(\.external).sorted {
+            ($0.frame.minX, $0.frame.minY, $0.token) < ($1.frame.minX, $1.frame.minY, $1.token)
+        }
         externalNames = external.map(\.name)
-        let next = external.count == 1 ? external[0].token : nil
-        if next != target {
+        let route = DisplayRoute(connected: external.map(\.token), pair: snapshot?.pair)
+        let next: [String]
+        switch route {
+        case .active(let ordered): next = ordered
+        case .disconnected: next = []; status = "等待外接屏接入"
+        case .waitingForPartner: next = []; status = "等待另一块配对外接屏，已保留布局"
+        case .unsupported: next = []; status = "当前显示器组合未参与此布局，已暂停"
+        }
+        if next != targets {
             invalidate()
-            target = next
-            if next != nil { status = "正在检查显示器" }
+            targets = next
+            if !next.isEmpty { status = "正在检查显示器" }
             pending = true
             suspended = false
         }
-        guard next != nil else {
-            status = external.isEmpty ? "等待外接屏接入" : "连接了多台外接屏，已暂停"
-            return
-        }
+        guard !next.isEmpty else { return }
         schedule(after: 3)
     }
 
@@ -186,22 +219,22 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
     @objc private func tick() {
         updates.checkIfDue()
         refreshPermissions()
-        guard !sleeping, settle == nil, operation == nil, let token = target else { return }
-        guard AXIsProcessTrusted() else { status = "请授权辅助功能"; return }
+        guard !sleeping, settle == nil, operation == nil, !targets.isEmpty else { return }
+        guard authorized else { status = "请授权辅助功能"; return }
         guard !damaged else { status = "已有记录无法读取，请手动记录以替换"; return }
         guard !suspended else { return }
-        if pending && snapshot != nil {
+        if pending && hasLayoutForTargets {
             if auto { beginRestore(automatic: true) } else { status = "已保留上次布局，等待手动恢复" }
         } else {
-            record(token: token, manual: false)
+            record(manual: false)
         }
     }
 
-    private func record(token: String, manual: Bool) {
+    private func record(manual: Bool) {
         do {
-            let layout = try engine.capture(on: token)
+            let layout = try engine.capture(on: targets, previous: snapshot, redefine: manual)
             // Confirm losses twice before replacing a good snapshot during hotplug/WindowServer transitions.
-            if !manual, let old = snapshot,
+            if !manual, let old = snapshot, old.pair == layout.pair,
                (layout.count < old.count || layout.windows.count < old.windows.count), smaller != layout {
                 smaller = layout
                 return
@@ -218,14 +251,15 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
     }
 
     @objc func recordNow() {
-        guard operation == nil, let target else { return }
-        record(token: target, manual: true)
+        guard ready else { return }
+        record(manual: true)
     }
 
     @objc func restoreNow() { beginRestore(automatic: false) }
 
     private func beginRestore(automatic: Bool) {
-        guard let snapshot, let target, operation == nil else { return }
+        guard canRestore, let snapshot else { return }
+        let expected = targets
         let generation = epoch
         status = "正在恢复外接屏桌面…"
         operation = Task {
@@ -240,7 +274,7 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
                 }
             }
             do {
-                let result = try await engine.restore(snapshot, on: target)
+                let result = try await engine.restore(snapshot, on: expected)
                 guard generation == epoch else { return }
                 suspended = result.failed > 0
                 pending = suspended
@@ -263,8 +297,41 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
     }
 
     @objc func authorize() {
-        let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        refreshAccessibility()
+        guard !authorized else { return }
+        permissionError = nil
+        if permissionRequested {
+            let pane = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+            if !NSWorkspace.shared.open(pane) {
+                permissionError = "请打开「系统设置 → 隐私与安全性」，找到 SpaceKeeper 的辅助功能权限。"
+            }
+        } else {
+            permissionRequested = true
+            let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+        }
+    }
+
+    func restartAndCheckPermission() {
+        refreshAccessibility()
+        guard !authorized, !relaunching else { return }
+        relaunching = true
+        permissionError = nil
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        let bundleURL = Bundle.main.bundleURL
+        Task {
+            do {
+                let replacement = try await NSWorkspace.shared.openApplication(at: bundleURL, configuration: config)
+                guard replacement.processIdentifier != getpid() else {
+                    throw KeeperError("系统仍在使用当前进程")
+                }
+                NSApp.terminate(nil)
+            } catch {
+                relaunching = false
+                permissionError = "重启失败，请从菜单栏退出，再打开当前这份 SpaceKeeper。"
+            }
+        }
     }
 
     @objc func login() {
@@ -294,14 +361,14 @@ final class KeeperApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindow
         refreshPermissions()
         row("打开主窗口", #selector(showMainWindow))
         menu.addItem(.separator())
-        row(externalNames.count == 1 ? externalNames[0] : "SpaceKeeper")
+        row(externalNames.isEmpty ? "SpaceKeeper" : externalNames.joined(separator: " + "))
         row(status)
         if let snapshot { row("共享布局 · \(snapshot.count) 个桌面 · \(snapshot.windows.count) 个窗口") }
         menu.addItem(.separator())
-        if !AXIsProcessTrusted() { row("授权辅助功能…", #selector(authorize)) }
+        if !authorized { row(permissionRequested ? "打开权限设置…" : "授权辅助功能…", #selector(authorize)) }
         row("接入外接屏时自动恢复", #selector(toggleAuto), checked: auto)
         row("立即记录当前布局", #selector(recordNow), enabled: ready)
-        row("立即恢复", #selector(restoreNow), enabled: ready && snapshot != nil)
+        row("立即恢复", #selector(restoreNow), enabled: canRestore)
         let service = SMAppService.mainApp
         row(service.status == .requiresApproval ? "在系统设置中批准登录项…" : "登录时启动",
             #selector(login), checked: service.status == .enabled)

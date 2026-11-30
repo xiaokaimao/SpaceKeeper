@@ -8,12 +8,68 @@ struct MainView: View {
     private var displayName: String {
         switch app.externalNames.count {
         case 0: return "等待连接显示器"
-        case 1: return app.externalNames[0]
+        case 1, 2: return app.externalNames.joined(separator: " + ")
         default: return "已连接多台外接屏"
         }
     }
 
     var body: some View {
+        Group {
+            if app.authorized {
+                dashboard
+            } else {
+                permissionPrompt
+            }
+        }
+        .frame(minWidth: 590, minHeight: 485)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var permissionPrompt: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "accessibility")
+                .font(.system(size: 52, weight: .medium))
+                .foregroundStyle(.tint)
+                .accessibilityHidden(true)
+            Text("允许 SpaceKeeper 管理窗口")
+                .font(.system(size: 26, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            Text("在系统设置的「辅助功能」中开启 SpaceKeeper，\n即可自动记录和恢复外接屏的桌面布局。")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+            Button(action: app.authorize) {
+                Text(app.permissionRequested ? "打开权限设置…" : "授权辅助功能…")
+                    .font(.title3.weight(.semibold))
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 7)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .keyboardShortcut(.defaultAction)
+            .padding(.top, 4)
+            if app.permissionRequested {
+                Text("当前应用：\(Bundle.main.bundleURL.path)")
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Button(app.relaunching ? "正在重新启动…" : "已开启权限？重新启动并检测", action: app.restartAndCheckPermission)
+                .buttonStyle(.link)
+                .disabled(app.relaunching)
+            if let error = app.permissionError {
+                Text(error).font(.callout).multilineTextAlignment(.center)
+            }
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            // Refresh while System Settings is in front, even before SpaceKeeper regains focus.
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                app.refreshAccessibility()
+            }
+        }
+    }
+
+    private var dashboard: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(spacing: 16) {
                 VStack(alignment: .leading, spacing: 7) {
@@ -38,17 +94,14 @@ struct MainView: View {
                                        startPoint: .leading, endPoint: .trailing),
                         in: RoundedRectangle(cornerRadius: 17))
 
-            if !app.authorized {
-                HStack(spacing: 9) {
-                    Image(systemName: "hand.raised").foregroundStyle(.orange)
-                    Text("记录和恢复桌面需要辅助功能权限。").font(.callout)
-                    Spacer()
-                    Button("授权辅助功能…", action: app.authorize)
-                }
-            }
-
             HStack(alignment: .lastTextBaseline) {
-                Text("共享布局").font(.title2.bold())
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("共享布局").font(.title2.bold())
+                    if let pair = app.snapshot?.pair {
+                        Text(pair.map { "\($0.name) · \($0.count) 个桌面" }.joined(separator: "   /   "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 Spacer()
                 if let layout = app.snapshot {
                     Text("\(layout.count) 个桌面 · \(layout.windows.count) 个窗口")
@@ -71,7 +124,7 @@ struct MainView: View {
                         Image(systemName: "rectangle.on.rectangle")
                             .font(.title).foregroundStyle(.secondary)
                         Text("还没有布局记录").font(.headline)
-                        Text("接入一台外接屏并授权后，会自动记录当前桌面。")
+                        Text("接入外接屏后，会自动记录当前桌面。")
                             .foregroundStyle(.secondary).font(.callout)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -86,7 +139,7 @@ struct MainView: View {
                 Button { app.recordNow() } label: { Label("立即记录", systemImage: "square.and.arrow.down") }
                     .disabled(!app.ready)
                 Button { app.restoreNow() } label: { Label("立即恢复", systemImage: "arrow.counterclockwise") }
-                    .buttonStyle(.borderedProminent).disabled(!app.ready || app.snapshot == nil)
+                    .buttonStyle(.borderedProminent).disabled(!app.canRestore)
             }
             .controlSize(.large)
 
@@ -104,8 +157,6 @@ struct MainView: View {
             .toggleStyle(.switch).controlSize(.small)
         }
         .padding(22)
-        .frame(minWidth: 590, minHeight: 485)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     private func desktopRow(_ slot: Int, layout: Layout) -> some View {

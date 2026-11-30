@@ -23,7 +23,6 @@ final class ReleaseUpdates: ObservableObject {
     static let project = URL(string: "https://github.com/xiaokaimao/SpaceKeeper")!
     private static let latest = URL(string: "https://api.github.com/repos/xiaokaimao/SpaceKeeper/releases/latest")!
     let version: String
-    let build: String
     @Published private(set) var checking = false
     @Published private(set) var message = "尚未检查更新"
     @Published private(set) var newTag: String?
@@ -42,7 +41,6 @@ final class ReleaseUpdates: ObservableObject {
 
     init(bundle: Bundle = .main, defaults: UserDefaults = .standard, session: URLSession = .shared) {
         version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-        build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         self.defaults = defaults
         self.session = session
         automatic = defaults.object(forKey: "checkReleasesAutomatically") as? Bool ?? true

@@ -6,7 +6,7 @@ struct AboutView: View {
         VStack(spacing: 12) {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 76, height: 76)
             Text("SpaceKeeper").font(.largeTitle.weight(.semibold))
-            Text("版本 \(updates.version)（构建 \(updates.build)）").foregroundStyle(.secondary)
+            Text("Version \(updates.version)").foregroundStyle(.secondary)
             Text("在不同外接屏之间恢复你的 Mac 桌面。")
             Divider()
             Text(updates.checking ? "正在检查 GitHub Releases…" : updates.message)
